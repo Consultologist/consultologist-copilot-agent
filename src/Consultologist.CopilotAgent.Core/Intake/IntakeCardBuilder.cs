@@ -35,6 +35,17 @@ public static class IntakeCardBuilder
     /// the reader sends it to the engine as <c>null</c>.</summary>
     public const string UnsetValue = "unset";
 
+    /// <summary>What a 31 package whose inputs the card can't render shows,
+    /// word for word (engine part 02 § 12, part 09 § 4.4).</summary>
+    public const string WebAppSentence = "This workflow needs the web app";
+
+    /// <summary>The web app the <see cref="WebAppSentence"/> links to.</summary>
+    public const string WebAppUrl = "https://app.consultologist.ai";
+
+    /// <summary>The channel whose only practical filling is a document upload,
+    /// which the card can't take for a field.</summary>
+    private const string ImageChannel = "image";
+
     private const string CardVersion = "1.4";
 
     /// <summary>Build the full Adaptive Card for a package's inputs.</summary>
@@ -42,17 +53,12 @@ public static class IntakeCardBuilder
     {
         ArgumentNullException.ThrowIfNull(package);
 
-        var body = new JsonArray
+        if (NeedsWebApp(package))
         {
-            new JsonObject
-            {
-                ["type"] = "TextBlock",
-                ["text"] = package.Title ?? package.Ref,
-                ["weight"] = "Bolder",
-                ["size"] = "Medium",
-                ["wrap"] = true,
-            },
-        };
+            return WebAppCard(package);
+        }
+
+        var body = new JsonArray { Heading(package) };
 
         foreach (var input in package.Inputs ?? [])
         {
@@ -78,6 +84,64 @@ public static class IntakeCardBuilder
             },
         };
     }
+
+    /// <summary>
+    /// Whether a 31 package has an input the card can't render, so it is filled
+    /// in the web app instead and no job is started from here: a type outside
+    /// the engine's Type table (or none), an array whose elements aren't a
+    /// single typed line, an object with no fields or with any such field, and an
+    /// input on the <c>image</c> channel. Always false below 31, whose card
+    /// renders what it always did.
+    /// </summary>
+    public static bool NeedsWebApp(WorkflowPackageResponse package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        return package.HasFormats
+            && (package.Inputs ?? []).Any(input =>
+                string.Equals(input.Channel, ImageChannel, StringComparison.Ordinal)
+                || !CanRender(input.Type, input.Items, input.Fields));
+    }
+
+    private static bool CanRender(string? type, WorkflowPackageElementResponse? items, IReadOnlyList<WorkflowPackageFieldResponse>? fields) =>
+        type switch
+        {
+            WorkflowInputTypes.Text or WorkflowInputTypes.Date or WorkflowInputTypes.Enum
+                or WorkflowInputTypes.Boolean or WorkflowInputTypes.Number => true,
+            WorkflowInputTypes.Object => fields is { Count: > 0 }
+                && fields.All(field => CanRender(field.Type, field.Items, field.Fields)),
+            // One element per line: a text, a date, an enum value or a number.
+            // A boolean line would travel as a string, which the engine refuses.
+            WorkflowInputTypes.Array => items?.Type is WorkflowInputTypes.Text or WorkflowInputTypes.Date
+                or WorkflowInputTypes.Enum or WorkflowInputTypes.Number,
+            _ => false,
+        };
+
+    private static JsonObject Heading(WorkflowPackageResponse package) => new()
+    {
+        ["type"] = "TextBlock",
+        ["text"] = package.Title ?? package.Ref,
+        ["weight"] = "Bolder",
+        ["size"] = "Medium",
+        ["wrap"] = true,
+    };
+
+    /// <summary>The card for a package <see cref="NeedsWebApp"/>: the sentence and
+    /// a link to the web app, and no submit action.</summary>
+    private static JsonObject WebAppCard(WorkflowPackageResponse package) => new()
+    {
+        ["$schema"] = "https://adaptivecards.io/schemas/adaptive-card.json",
+        ["type"] = "AdaptiveCard",
+        ["version"] = CardVersion,
+        ["body"] = new JsonArray
+        {
+            Heading(package),
+            new JsonObject { ["type"] = "TextBlock", ["text"] = WebAppSentence, ["wrap"] = true },
+        },
+        ["actions"] = new JsonArray
+        {
+            new JsonObject { ["type"] = "Action.OpenUrl", ["title"] = "Open the web app", ["url"] = WebAppUrl },
+        },
+    };
 
     private static void AppendField(
         JsonArray body,

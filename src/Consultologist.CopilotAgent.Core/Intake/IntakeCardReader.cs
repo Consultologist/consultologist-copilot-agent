@@ -12,13 +12,17 @@ namespace Consultologist.CopilotAgent.Core.Intake;
 ///   refuses to start the run while any remain.</param>
 /// <param name="Invalid">Ids whose supplied value does not fit the declared type
 ///   on the wire (e.g. a number in exponent form) — also blocks the start.</param>
+/// <param name="NeedsWebApp">A 31 package with an input the card can't render
+///   (<see cref="IntakeCardBuilder.NeedsWebApp"/>): nothing is read and no job
+///   starts; the clinician is sent to the web app.</param>
 public sealed record IntakeReadResult(
     Dictionary<string, ConsultInputValue> Inputs,
     IReadOnlyList<string> MissingRequired,
-    IReadOnlyList<string> Invalid)
+    IReadOnlyList<string> Invalid,
+    bool NeedsWebApp = false)
 {
     /// <summary>True when the input set is safe to submit.</summary>
-    public bool IsValid => MissingRequired.Count == 0 && Invalid.Count == 0;
+    public bool IsValid => !NeedsWebApp && MissingRequired.Count == 0 && Invalid.Count == 0;
 }
 
 /// <summary>
@@ -39,6 +43,11 @@ public static class IntakeCardReader
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentNullException.ThrowIfNull(submit);
+
+        if (IntakeCardBuilder.NeedsWebApp(package))
+        {
+            return new IntakeReadResult(new Dictionary<string, ConsultInputValue>(StringComparer.Ordinal), [], [], NeedsWebApp: true);
+        }
 
         var inputs = new Dictionary<string, ConsultInputValue>(StringComparer.Ordinal);
         var missing = new List<string>();
