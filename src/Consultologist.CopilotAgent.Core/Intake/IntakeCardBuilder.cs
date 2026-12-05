@@ -31,6 +31,10 @@ public static class IntakeCardBuilder
 
     public const string SubmitVerb = "submitIntake";
 
+    /// <summary>The value an optional boolean's "Not set" choice submits at 31;
+    /// the reader sends it to the engine as <c>null</c>.</summary>
+    public const string UnsetValue = "unset";
+
     private const string CardVersion = "1.4";
 
     /// <summary>Build the full Adaptive Card for a package's inputs.</summary>
@@ -54,7 +58,7 @@ public static class IntakeCardBuilder
         {
             AppendField(
                 body, input.Id, input.Label, input.Required, input.Type, input.Values, input.Items, input.Fields,
-                FormatSchema.Of(input.Format));
+                FormatSchema.Of(input.Format), package.HasFormats);
         }
 
         return new JsonObject
@@ -84,7 +88,8 @@ public static class IntakeCardBuilder
         IReadOnlyList<string>? values,
         WorkflowPackageElementResponse? items,
         IReadOnlyList<WorkflowPackageFieldResponse>? fields,
-        FormatSchema? format)
+        FormatSchema? format,
+        bool hasFormats)
     {
         // A v5–v7 slot sends a null type: it is the frozen text convention.
         switch (type ?? WorkflowInputTypes.Text)
@@ -99,6 +104,10 @@ public static class IntakeCardBuilder
 
             case WorkflowInputTypes.Enum:
                 body.Add(ChoiceSet(path, label, required, values ?? [], format?.ChoiceTitles()));
+                break;
+
+            case WorkflowInputTypes.Boolean when hasFormats && !required:
+                body.Add(ThreeState(path, label));
                 break;
 
             case WorkflowInputTypes.Boolean:
@@ -117,7 +126,7 @@ public static class IntakeCardBuilder
                 break;
 
             case WorkflowInputTypes.Object:
-                AppendObject(body, path, label, fields ?? [], format);
+                AppendObject(body, path, label, fields ?? [], format, hasFormats);
                 break;
 
             case WorkflowInputTypes.Array:
@@ -133,7 +142,12 @@ public static class IntakeCardBuilder
     }
 
     private static void AppendObject(
-        JsonArray body, string path, string label, IReadOnlyList<WorkflowPackageFieldResponse> fields, FormatSchema? format)
+        JsonArray body,
+        string path,
+        string label,
+        IReadOnlyList<WorkflowPackageFieldResponse> fields,
+        FormatSchema? format,
+        bool hasFormats)
     {
         body.Add(new JsonObject
         {
@@ -154,7 +168,8 @@ public static class IntakeCardBuilder
                 field.Values,
                 field.Items,
                 field.Fields,
-                format?.Property(field.Id));
+                format?.Property(field.Id),
+                hasFormats);
         }
     }
 
@@ -203,6 +218,30 @@ public static class IntakeCardBuilder
             label,
             required);
     }
+
+    /// <summary>
+    /// A 31 optional boolean: three states, starting unset, so an unset one keeps
+    /// the package's own default (a migrated per-run macro choice reads
+    /// <c>null</c> as its 30 default). A toggle can't say "unset": it would show a
+    /// default-on choice unchecked while meaning on.
+    /// </summary>
+    private static JsonObject ThreeState(string path, string label) =>
+        Labelled(
+            new JsonObject
+            {
+                ["type"] = "Input.ChoiceSet",
+                ["id"] = path,
+                ["style"] = "expanded",
+                ["value"] = UnsetValue,
+                ["choices"] = new JsonArray
+                {
+                    new JsonObject { ["title"] = "Not set", ["value"] = UnsetValue },
+                    new JsonObject { ["title"] = "Yes", ["value"] = "true" },
+                    new JsonObject { ["title"] = "No", ["value"] = "false" },
+                },
+            },
+            label,
+            required: false);
 
     private static JsonObject Labelled(JsonObject input, string label, bool required)
     {
