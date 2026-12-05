@@ -52,7 +52,9 @@ public static class IntakeCardBuilder
 
         foreach (var input in package.Inputs ?? [])
         {
-            AppendField(body, input.Id, input.Label, input.Required, input.Type, input.Values, input.Items, input.Fields);
+            AppendField(
+                body, input.Id, input.Label, input.Required, input.Type, input.Values, input.Items, input.Fields,
+                FormatSchema.Of(input.Format));
         }
 
         return new JsonObject
@@ -81,7 +83,8 @@ public static class IntakeCardBuilder
         string? type,
         IReadOnlyList<string>? values,
         WorkflowPackageElementResponse? items,
-        IReadOnlyList<WorkflowPackageFieldResponse>? fields)
+        IReadOnlyList<WorkflowPackageFieldResponse>? fields,
+        FormatSchema? format)
     {
         // A v5–v7 slot sends a null type: it is the frozen text convention.
         switch (type ?? WorkflowInputTypes.Text)
@@ -95,7 +98,7 @@ public static class IntakeCardBuilder
                 break;
 
             case WorkflowInputTypes.Enum:
-                body.Add(ChoiceSet(path, label, required, values ?? []));
+                body.Add(ChoiceSet(path, label, required, values ?? [], format?.ChoiceTitles()));
                 break;
 
             case WorkflowInputTypes.Boolean:
@@ -114,7 +117,7 @@ public static class IntakeCardBuilder
                 break;
 
             case WorkflowInputTypes.Object:
-                AppendObject(body, path, label, fields ?? []);
+                AppendObject(body, path, label, fields ?? [], format);
                 break;
 
             case WorkflowInputTypes.Array:
@@ -129,7 +132,8 @@ public static class IntakeCardBuilder
         }
     }
 
-    private static void AppendObject(JsonArray body, string path, string label, IReadOnlyList<WorkflowPackageFieldResponse> fields)
+    private static void AppendObject(
+        JsonArray body, string path, string label, IReadOnlyList<WorkflowPackageFieldResponse> fields, FormatSchema? format)
     {
         body.Add(new JsonObject
         {
@@ -149,7 +153,8 @@ public static class IntakeCardBuilder
                 field.Type,
                 field.Values,
                 field.Items,
-                field.Fields);
+                field.Fields,
+                format?.Property(field.Id));
         }
     }
 
@@ -179,12 +184,18 @@ public static class IntakeCardBuilder
             label,
             required);
 
-    private static JsonObject ChoiceSet(string path, string label, bool required, IReadOnlyList<string> values)
+    /// <summary>A select of <paramref name="values"/>, each shown by its title
+    /// from a 31 format's labelled <c>oneOf</c> when it has one, else as written
+    /// (a plain <c>enum</c>, and every package below 31). The value sent is
+    /// always the raw value.</summary>
+    private static JsonObject ChoiceSet(
+        string path, string label, bool required, IReadOnlyList<string> values, IReadOnlyDictionary<string, string>? titles)
     {
         var choices = new JsonArray();
         foreach (var value in values)
         {
-            choices.Add(new JsonObject { ["title"] = value, ["value"] = value });
+            var title = titles is not null && titles.TryGetValue(value, out var labelled) ? labelled : value;
+            choices.Add(new JsonObject { ["title"] = title, ["value"] = value });
         }
 
         return Labelled(
