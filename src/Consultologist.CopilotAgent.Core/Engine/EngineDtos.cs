@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Consultologist.CopilotAgent.Core.Engine;
@@ -133,9 +134,37 @@ public sealed record WorkflowPackageResponse(
     /// <summary>The ref the agent echoes back in <see cref="ConsultGenerationRequest.WorkflowPackage"/>.</summary>
     [JsonIgnore]
     public string Ref => $"{Name}@{Version}";
+
+    /// <summary>The first specVersion whose inputs carry <see cref="WorkflowPackageInputResponse.Format"/>.</summary>
+    public const int FormatSpecVersion = 31;
+
+    /// <summary>True for a package at specVersion 31 or later: its inputs carry
+    /// <see cref="WorkflowPackageInputResponse.Format"/> and <see cref="WorkflowPackageInputResponse.Channel"/>,
+    /// a blank optional input is sent as <c>null</c>, and its per-run macro choices
+    /// arrive as optional boolean inputs.</summary>
+    [JsonIgnore]
+    public bool HasFormats => SpecVersion >= FormatSpecVersion;
+
+    /// <summary>Whether the package offers any per-run macro choice. <c>null</c>
+    /// (none declared, at 12–30) and <c>[]</c> (always, at 31) both mean none.</summary>
+    [JsonIgnore]
+    public bool HasMacroChoices => Macros is { Count: > 0 };
 }
 
-/// <summary>One declared input slot — one typed field on the intake card.</summary>
+/// <summary>
+/// One declared input slot — one typed field on the intake card. The members
+/// and their order mirror the engine's record exactly; every one after
+/// <see cref="Required"/> is a trailing optional the engine added by addition.
+/// </summary>
+/// <param name="ExpectedContent">v13: the declared content channel; at 31 the
+///   same value as <paramref name="Channel"/>.</param>
+/// <param name="Types">v14: a union input's accepted types; <c>null</c> at 31.</param>
+/// <param name="Format">31: the input's format as a self-contained JSON Schema
+///   (its <c>$id</c>s kept, its <c>$ref</c>s resolved within the document, titles
+///   and annotations kept); <c>null</c> below 31.</param>
+/// <param name="Channel">31: the input's <c>channel</c> (<c>transcript</c>,
+///   <c>image</c>, <c>ambient-note</c>, <c>form</c>); <c>null</c> when it has
+///   none and below 31.</param>
 public sealed record WorkflowPackageInputResponse(
     string Id,
     string Label,
@@ -143,7 +172,11 @@ public sealed record WorkflowPackageInputResponse(
     string? Type = null,
     IReadOnlyList<string>? Values = null,
     WorkflowPackageElementResponse? Items = null,
-    IReadOnlyList<WorkflowPackageFieldResponse>? Fields = null);
+    IReadOnlyList<WorkflowPackageFieldResponse>? Fields = null,
+    string? ExpectedContent = null,
+    IReadOnlyList<string>? Types = null,
+    JsonElement? Format = null,
+    string? Channel = null);
 
 /// <summary>One declared field of an object input.</summary>
 public sealed record WorkflowPackageFieldResponse(
