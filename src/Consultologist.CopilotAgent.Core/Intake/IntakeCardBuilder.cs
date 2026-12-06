@@ -31,6 +31,21 @@ public static class IntakeCardBuilder
 
     public const string SubmitVerb = "submitIntake";
 
+    /// <summary>The value an optional boolean's "Not set" choice submits at 31;
+    /// the reader sends it to the engine as <c>null</c>.</summary>
+    public const string UnsetValue = "unset";
+
+    /// <summary>What a 31 package whose inputs the card can't render shows,
+    /// word for word (engine part 02 § 12, part 09 § 4.4).</summary>
+    public const string WebAppSentence = "This workflow needs the web app";
+
+    /// <summary>The web app the <see cref="WebAppSentence"/> links to.</summary>
+    public const string WebAppUrl = "https://app.consultologist.ai";
+
+    /// <summary>The channel whose only practical filling is a document upload,
+    /// which the card can't take for a field.</summary>
+    private const string ImageChannel = "image";
+
     private const string CardVersion = "1.4";
 
     /// <summary>Build the full Adaptive Card for a package's inputs.</summary>
@@ -38,21 +53,18 @@ public static class IntakeCardBuilder
     {
         ArgumentNullException.ThrowIfNull(package);
 
-        var body = new JsonArray
+        if (NeedsWebApp(package))
         {
-            new JsonObject
-            {
-                ["type"] = "TextBlock",
-                ["text"] = package.Title ?? package.Ref,
-                ["weight"] = "Bolder",
-                ["size"] = "Medium",
-                ["wrap"] = true,
-            },
-        };
+            return WebAppCard(package);
+        }
+
+        var body = new JsonArray { Heading(package) };
 
         foreach (var input in package.Inputs ?? [])
         {
-            AppendField(body, input.Id, input.Label, input.Required, input.Type, input.Values, input.Items, input.Fields);
+            AppendField(
+                body, input.Id, input.Label, input.Required, input.Type, input.Values, input.Items, input.Fields,
+                FormatSchema.Of(input.Format), package.HasFormats);
         }
 
         return new JsonObject
@@ -73,6 +85,64 @@ public static class IntakeCardBuilder
         };
     }
 
+    /// <summary>
+    /// Whether a 31 package has an input the card can't render, so it is filled
+    /// in the web app instead and no job is started from here: a type outside
+    /// the engine's Type table (or none), an array whose elements aren't a
+    /// single typed line, an object with no fields or with any such field, and an
+    /// input on the <c>image</c> channel. Always false below 31, whose card
+    /// renders what it always did.
+    /// </summary>
+    public static bool NeedsWebApp(WorkflowPackageResponse package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        return package.HasFormats
+            && (package.Inputs ?? []).Any(input =>
+                string.Equals(input.Channel, ImageChannel, StringComparison.Ordinal)
+                || !CanRender(input.Type, input.Items, input.Fields));
+    }
+
+    private static bool CanRender(string? type, WorkflowPackageElementResponse? items, IReadOnlyList<WorkflowPackageFieldResponse>? fields) =>
+        type switch
+        {
+            WorkflowInputTypes.Text or WorkflowInputTypes.Date or WorkflowInputTypes.Enum
+                or WorkflowInputTypes.Boolean or WorkflowInputTypes.Number => true,
+            WorkflowInputTypes.Object => fields is { Count: > 0 }
+                && fields.All(field => CanRender(field.Type, field.Items, field.Fields)),
+            // One element per line: a text, a date, an enum value or a number.
+            // A boolean line would travel as a string, which the engine refuses.
+            WorkflowInputTypes.Array => items?.Type is WorkflowInputTypes.Text or WorkflowInputTypes.Date
+                or WorkflowInputTypes.Enum or WorkflowInputTypes.Number,
+            _ => false,
+        };
+
+    private static JsonObject Heading(WorkflowPackageResponse package) => new()
+    {
+        ["type"] = "TextBlock",
+        ["text"] = package.Title ?? package.Ref,
+        ["weight"] = "Bolder",
+        ["size"] = "Medium",
+        ["wrap"] = true,
+    };
+
+    /// <summary>The card for a package <see cref="NeedsWebApp"/>: the sentence and
+    /// a link to the web app, and no submit action.</summary>
+    private static JsonObject WebAppCard(WorkflowPackageResponse package) => new()
+    {
+        ["$schema"] = "https://adaptivecards.io/schemas/adaptive-card.json",
+        ["type"] = "AdaptiveCard",
+        ["version"] = CardVersion,
+        ["body"] = new JsonArray
+        {
+            Heading(package),
+            new JsonObject { ["type"] = "TextBlock", ["text"] = WebAppSentence, ["wrap"] = true },
+        },
+        ["actions"] = new JsonArray
+        {
+            new JsonObject { ["type"] = "Action.OpenUrl", ["title"] = "Open the web app", ["url"] = WebAppUrl },
+        },
+    };
+
     private static void AppendField(
         JsonArray body,
         string path,
@@ -81,7 +151,9 @@ public static class IntakeCardBuilder
         string? type,
         IReadOnlyList<string>? values,
         WorkflowPackageElementResponse? items,
-        IReadOnlyList<WorkflowPackageFieldResponse>? fields)
+        IReadOnlyList<WorkflowPackageFieldResponse>? fields,
+        FormatSchema? format,
+        bool hasFormats)
     {
         // A v5–v7 slot sends a null type: it is the frozen text convention.
         switch (type ?? WorkflowInputTypes.Text)
@@ -95,7 +167,11 @@ public static class IntakeCardBuilder
                 break;
 
             case WorkflowInputTypes.Enum:
-                body.Add(ChoiceSet(path, label, required, values ?? []));
+                body.Add(ChoiceSet(path, label, required, values ?? [], format?.ChoiceTitles()));
+                break;
+
+            case WorkflowInputTypes.Boolean when hasFormats && !required:
+                body.Add(ThreeState(path, label));
                 break;
 
             case WorkflowInputTypes.Boolean:
@@ -114,7 +190,7 @@ public static class IntakeCardBuilder
                 break;
 
             case WorkflowInputTypes.Object:
-                AppendObject(body, path, label, fields ?? []);
+                AppendObject(body, path, label, fields ?? [], format, hasFormats);
                 break;
 
             case WorkflowInputTypes.Array:
@@ -129,7 +205,13 @@ public static class IntakeCardBuilder
         }
     }
 
-    private static void AppendObject(JsonArray body, string path, string label, IReadOnlyList<WorkflowPackageFieldResponse> fields)
+    private static void AppendObject(
+        JsonArray body,
+        string path,
+        string label,
+        IReadOnlyList<WorkflowPackageFieldResponse> fields,
+        FormatSchema? format,
+        bool hasFormats)
     {
         body.Add(new JsonObject
         {
@@ -149,7 +231,9 @@ public static class IntakeCardBuilder
                 field.Type,
                 field.Values,
                 field.Items,
-                field.Fields);
+                field.Fields,
+                format?.Property(field.Id),
+                hasFormats);
         }
     }
 
@@ -179,12 +263,18 @@ public static class IntakeCardBuilder
             label,
             required);
 
-    private static JsonObject ChoiceSet(string path, string label, bool required, IReadOnlyList<string> values)
+    /// <summary>A select of <paramref name="values"/>, each shown by its title
+    /// from a 31 format's labelled <c>oneOf</c> when it has one, else as written
+    /// (a plain <c>enum</c>, and every package below 31). The value sent is
+    /// always the raw value.</summary>
+    private static JsonObject ChoiceSet(
+        string path, string label, bool required, IReadOnlyList<string> values, IReadOnlyDictionary<string, string>? titles)
     {
         var choices = new JsonArray();
         foreach (var value in values)
         {
-            choices.Add(new JsonObject { ["title"] = value, ["value"] = value });
+            var title = titles is not null && titles.TryGetValue(value, out var labelled) ? labelled : value;
+            choices.Add(new JsonObject { ["title"] = title, ["value"] = value });
         }
 
         return Labelled(
@@ -192,6 +282,30 @@ public static class IntakeCardBuilder
             label,
             required);
     }
+
+    /// <summary>
+    /// A 31 optional boolean: three states, starting unset, so an unset one keeps
+    /// the package's own default (a migrated per-run macro choice reads
+    /// <c>null</c> as its 30 default). A toggle can't say "unset": it would show a
+    /// default-on choice unchecked while meaning on.
+    /// </summary>
+    private static JsonObject ThreeState(string path, string label) =>
+        Labelled(
+            new JsonObject
+            {
+                ["type"] = "Input.ChoiceSet",
+                ["id"] = path,
+                ["style"] = "expanded",
+                ["value"] = UnsetValue,
+                ["choices"] = new JsonArray
+                {
+                    new JsonObject { ["title"] = "Not set", ["value"] = UnsetValue },
+                    new JsonObject { ["title"] = "Yes", ["value"] = "true" },
+                    new JsonObject { ["title"] = "No", ["value"] = "false" },
+                },
+            },
+            label,
+            required: false);
 
     private static JsonObject Labelled(JsonObject input, string label, bool required)
     {

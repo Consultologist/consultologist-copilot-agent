@@ -12,13 +12,17 @@ namespace Consultologist.CopilotAgent.Core.Intake;
 ///   refuses to start the run while any remain.</param>
 /// <param name="Invalid">Ids whose supplied value does not fit the declared type
 ///   on the wire (e.g. a number in exponent form) — also blocks the start.</param>
+/// <param name="NeedsWebApp">A 31 package with an input the card can't render
+///   (<see cref="IntakeCardBuilder.NeedsWebApp"/>): nothing is read and no job
+///   starts; the clinician is sent to the web app.</param>
 public sealed record IntakeReadResult(
     Dictionary<string, ConsultInputValue> Inputs,
     IReadOnlyList<string> MissingRequired,
-    IReadOnlyList<string> Invalid)
+    IReadOnlyList<string> Invalid,
+    bool NeedsWebApp = false)
 {
     /// <summary>True when the input set is safe to submit.</summary>
-    public bool IsValid => MissingRequired.Count == 0 && Invalid.Count == 0;
+    public bool IsValid => !NeedsWebApp && MissingRequired.Count == 0 && Invalid.Count == 0;
 }
 
 /// <summary>
@@ -40,6 +44,11 @@ public static class IntakeCardReader
         ArgumentNullException.ThrowIfNull(package);
         ArgumentNullException.ThrowIfNull(submit);
 
+        if (IntakeCardBuilder.NeedsWebApp(package))
+        {
+            return new IntakeReadResult(new Dictionary<string, ConsultInputValue>(StringComparer.Ordinal), [], [], NeedsWebApp: true);
+        }
+
         var inputs = new Dictionary<string, ConsultInputValue>(StringComparer.Ordinal);
         var missing = new List<string>();
         var invalid = new List<string>();
@@ -47,10 +56,17 @@ public static class IntakeCardReader
         foreach (var input in package.Inputs ?? [])
         {
             var value = ReadField(
-                submit, input.Id, input.Required, input.Type, input.Values, input.Items, input.Fields, missing, invalid);
+                submit, input.Id, input.Required, input.Type, input.Values, input.Items, input.Fields, missing, invalid,
+                package.HasFormats);
             if (value is not null)
             {
                 inputs[input.Id] = value;
+            }
+            else if (package.HasFormats && !input.Required)
+            {
+                // 31: a blank optional input is sent as null, an unset boolean
+                // included. Below 31 it is left out, as it always was.
+                inputs[input.Id] = ConsultInputValue.NullElement;
             }
         }
 
@@ -66,7 +82,8 @@ public static class IntakeCardReader
         WorkflowPackageElementResponse? items,
         IReadOnlyList<WorkflowPackageFieldResponse>? fields,
         List<string> missing,
-        List<string> invalid)
+        List<string> invalid,
+        bool hasFormats)
     {
         switch (type ?? WorkflowInputTypes.Text)
         {
@@ -87,6 +104,21 @@ public static class IntakeCardReader
 
                 return ConsultInputValue.OfText(text);
             }
+
+            case WorkflowInputTypes.Boolean when hasFormats && !required:
+            {
+                // 31's three states: yes, no, or unset (null — returned as
+                // blank, which the caller sends as null).
+                return ReadString(submit, path) switch
+                {
+                    "true" => ConsultInputValue.OfBoolean(true),
+                    "false" => ConsultInputValue.OfBoolean(false),
+                    _ => null,
+                };
+            }
+
+            case WorkflowInputTypes.Object when hasFormats:
+                return ReadObjectWithFormats(submit, path, required, fields ?? [], missing, invalid);
 
             case WorkflowInputTypes.Boolean:
             {
@@ -132,7 +164,8 @@ public static class IntakeCardReader
                         field.Items,
                         field.Fields,
                         missing,
-                        invalid);
+                        invalid,
+                        hasFormats);
                     if (child is not null)
                     {
                         entries.Add(new ConsultInputEntry(field.Id, child));
@@ -217,6 +250,62 @@ public static class IntakeCardReader
                 return ConsultInputValue.OfText(text);
             }
         }
+    }
+
+    /// <summary>
+    /// A 31 object: its format lists every field in <c>required</c>, so every
+    /// field is sent, a blank nullable one as <c>null</c>, in the fields' order. An
+    /// object left wholly blank is itself blank: missing when required (with its
+    /// required fields), otherwise <c>null</c>, its fields not reported.
+    /// </summary>
+    private static ConsultInputValue? ReadObjectWithFormats(
+        JsonObject submit,
+        string path,
+        bool required,
+        IReadOnlyList<WorkflowPackageFieldResponse> fields,
+        List<string> missing,
+        List<string> invalid)
+    {
+        var entries = new List<ConsultInputEntry>();
+        var fieldsMissing = new List<string>();
+        var supplied = false;
+        foreach (var field in fields)
+        {
+            var child = ReadField(
+                submit,
+                $"{path}{IntakeCardBuilder.PathSeparator}{field.Id}",
+                field.Required,
+                field.Type,
+                field.Values,
+                field.Items,
+                field.Fields,
+                fieldsMissing,
+                invalid,
+                hasFormats: true);
+            if (child is not null)
+            {
+                supplied = true;
+                entries.Add(new ConsultInputEntry(field.Id, child));
+            }
+            else if (!field.Required)
+            {
+                entries.Add(new ConsultInputEntry(field.Id, ConsultInputValue.NullElement));
+            }
+        }
+
+        if (!supplied)
+        {
+            if (required)
+            {
+                missing.AddRange(fieldsMissing);
+                missing.Add(path);
+            }
+
+            return null;
+        }
+
+        missing.AddRange(fieldsMissing);
+        return ConsultInputValue.OfObject(entries);
     }
 
     private static string? ReadString(JsonObject submit, string path) =>

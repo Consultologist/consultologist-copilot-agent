@@ -141,6 +141,12 @@ public sealed class IntakeAgent : AgentApplication
 
         var submit = JsonNode.Parse(JsonSerializer.Serialize(data, SubmitOptions))?.AsObject() ?? new JsonObject();
         var read = IntakeCardReader.Read(package, submit);
+        if (read.NeedsWebApp)
+        {
+            // A 31 package with an input the card can't render starts no job here.
+            return MessageResponse($"{IntakeCardBuilder.WebAppSentence}: {IntakeCardBuilder.WebAppUrl}");
+        }
+
         if (!read.IsValid)
         {
             var problems = read.MissingRequired.Select(id => $"{id} (required)")

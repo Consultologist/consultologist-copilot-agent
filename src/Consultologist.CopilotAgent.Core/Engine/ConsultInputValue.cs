@@ -19,8 +19,9 @@ public enum ConsultInputKind
     Object,
     Array,
 
-    /// <summary>A JSON null — legal only inside structure (an array element or
-    /// an object field). The engine reads a top-level null as blank text.</summary>
+    /// <summary>A JSON null. Below 31 it belongs only inside structure (an array
+    /// element or an object field) and the engine reads a top-level null as blank
+    /// text; at 31 it is how a blank optional input, or an unset boolean, is sent.</summary>
     Null,
 }
 
@@ -145,7 +146,7 @@ public sealed class ConsultInputValue
     public static ConsultInputValue OfArray(IEnumerable<ConsultInputValue> elements) =>
         new(ConsultInputKind.Array, elements: elements.ToList());
 
-    /// <summary>A JSON null — legal only inside structure.</summary>
+    /// <summary>A JSON null: inside structure, or at 31 a blank optional input.</summary>
     public static ConsultInputValue NullElement => NullInstance;
 
     /// <summary>This value as its wire <see cref="JsonNode"/> — the shape the
