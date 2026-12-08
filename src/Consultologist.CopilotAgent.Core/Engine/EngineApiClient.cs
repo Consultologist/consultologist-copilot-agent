@@ -70,6 +70,56 @@ public sealed class EngineApiClient(HttpClient http)
             ?? throw new EngineApiException(response.StatusCode, "Empty job response.");
     }
 
+    /// <summary>A 31 job's rows, in key order, without text (<c>GET ConsultGenerationJobs/{jobId}/Rows</c>).</summary>
+    public async Task<IReadOnlyList<RecordRowRef>> GetJobRowsAsync(string bearer, string jobId, CancellationToken ct = default)
+    {
+        using var request = Build(HttpMethod.Get, $"ConsultGenerationJobs/{Uri.EscapeDataString(jobId)}/Rows", bearer);
+        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        await EnsureAsync(response, ct).ConfigureAwait(false);
+        var listing = await response.Content.ReadFromJsonAsync<RecordRowsListing>(JsonOptions, ct).ConfigureAwait(false);
+        return listing?.Rows ?? [];
+    }
+
+    /// <summary>One row of a 31 job with the text it is still owed (<c>Rows?key=</c>); null when the job has no such row.</summary>
+    public async Task<RecordRowText?> GetJobRowAsync(string bearer, string jobId, string key, CancellationToken ct = default)
+    {
+        using var request = Build(
+            HttpMethod.Get, $"ConsultGenerationJobs/{Uri.EscapeDataString(jobId)}/Rows?key={Uri.EscapeDataString(key)}", bearer);
+        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        await EnsureAsync(response, ct).ConfigureAwait(false);
+        return await response.Content.ReadFromJsonAsync<RecordRowText>(JsonOptions, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The sentence to post for a finished job: from the job body at 5–30,
+    /// from its deliverable rows at 31 (<see cref="ConsultOutcome"/>).</summary>
+    public async Task<string> DescribeOutcomeAsync(
+        string bearer, string jobId, ConsultGenerationJobResponse job, CancellationToken ct = default)
+    {
+        if (!ConsultOutcome.HasRows(job))
+        {
+            return ConsultOutcome.Describe(job);
+        }
+
+        if (!string.Equals(job.Status, JobStatus.Completed, StringComparison.OrdinalIgnoreCase))
+        {
+            return ConsultOutcome.DescribeRows(job, [], new Dictionary<string, RecordRowText?>());
+        }
+
+        var rows = await GetJobRowsAsync(bearer, jobId, ct).ConfigureAwait(false);
+        var fetched = new Dictionary<string, RecordRowText?>(StringComparer.Ordinal);
+        foreach (var key in ConsultOutcome.ReleasedDeliverableKeys(rows))
+        {
+            fetched[key] = await GetJobRowAsync(bearer, jobId, key, ct).ConfigureAwait(false);
+        }
+
+        return ConsultOutcome.DescribeRows(job, rows, fetched);
+    }
+
     /// <summary>Poll until the job leaves a running state (results are fetched,
     /// never pushed — there is no webhook). The scaffold polls; a build pass may
     /// swap in the SSE <c>/events</c> stream.</summary>

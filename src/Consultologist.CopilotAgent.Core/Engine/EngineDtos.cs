@@ -56,7 +56,12 @@ public sealed record ConsultGenerationJobResponse
 {
     public string Status { get; init; } = "";
 
+    /// <summary>5–30 only: the engine sets it from completed sections, which a 31 run
+    /// never has. Read <see cref="ConsultOutcome"/>, not this, for a verdict.</summary>
     public bool Success { get; init; }
+
+    /// <summary>The record storage version; 12 and later keep results as rows (specVersion 31).</summary>
+    public int? SchemaVersion { get; init; }
 
     /// <summary>The single rendered deliverable (Completed single-result jobs).</summary>
     public string? AssembledDocument { get; init; }
