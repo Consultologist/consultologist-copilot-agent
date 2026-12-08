@@ -182,7 +182,8 @@ public sealed class IntakeAgent : AgentApplication
                 await SendProactiveAsync(reference, $"Consult started (job {start.JobId}). Generating…").ConfigureAwait(false);
 
                 var job = await _engine.PollToCompletionAsync(token, start.JobId, _pollInterval, CancellationToken.None).ConfigureAwait(false);
-                await SendProactiveAsync(reference, DescribeOutcome(job)).ConfigureAwait(false);
+                var outcome = await _engine.DescribeOutcomeAsync(token, start.JobId, job, CancellationToken.None).ConfigureAwait(false);
+                await SendProactiveAsync(reference, outcome).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -287,29 +288,6 @@ public sealed class IntakeAgent : AgentApplication
 
     private static void ClearPendingFiles(ITurnState turnState) =>
         turnState.Conversation.SetValue(PendingFilesKey, string.Empty);
-
-    private static string DescribeOutcome(ConsultGenerationJobResponse job)
-    {
-        if (job.Success)
-        {
-            var hash = job.EffectiveInputHash is null ? "" : $"\n\nEffective-input hash: `{job.EffectiveInputHash}`";
-            if (!string.IsNullOrEmpty(job.AssembledDocument))
-            {
-                return job.AssembledDocument + hash;
-            }
-
-            if (job.AssembledDocuments is { Count: > 0 })
-            {
-                var labels = string.Join(", ", job.AssembledDocuments.Select(d => d.Label));
-                return $"Generated {job.AssembledDocuments.Count} deliverable(s): {labels}.{hash}";
-            }
-
-            return "The consult completed." + hash;
-        }
-
-        var error = job.RuntimeFailureError ?? job.StartFailure ?? job.AnalysisError ?? job.Status;
-        return $"The consult failed: {error}";
-    }
 
     private static AdaptiveCardInvokeResponse MessageResponse(string text) =>
         new()
